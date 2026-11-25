@@ -1,0 +1,3 @@
+[submodule "sim_to_real/models/SCP-Diff-Toolkit"]
+	path = sim_to_real/models/SCP-Diff-Toolkit
+	url = https://github.com/AIR-DISCOVER/SCP-Diff-Toolkit.git
