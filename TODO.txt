@@ -1,0 +1,4 @@
+Segmentation datasets
+- ego vehicle label?
+- lanelines: keep/add label or make drivable label => if no line labels (cityscapes), take RGB images, mask with road labels + extract/autodetect lanelines using old CV methods (opencv)
+- dataset viewer/inspector + corrector/editor
