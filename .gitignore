@@ -4,3 +4,7 @@ venv/
 RCILv3D/checkpoints/
 data/
 **/.ipynb_checkpoints
+
+**/AGENTS.md
+graphify-out/
+sim_to_real/.cache/
