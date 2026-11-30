@@ -5,20 +5,36 @@ can therefore be called from any working directory.
 """
 
 from __future__ import annotations
-
-import argparse
-import json
-import os
-import re
-import tempfile
-from collections import Counter
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Callable, Iterable
 
+import os
+import re
+import json
+import argparse
+import tempfile
 import numpy as np
+from tqdm import tqdm
 from PIL import Image
+from pathlib import Path
+from collections import Counter
 
+
+DATA_ROOT = "/media/koxlis/1df33668-18ec-4921-9ad7-15336ad99069/Datasets/TeslaPilot"
+DEFAULT_BDD100K_ROOT = f"{DATA_ROOT}/BDD100K/extracted"
+BDD100K_MAPPING_VERSION = "bdd100k-trainid-to-cityscapes-labelid-v1"
+BDD100K_TRAIN_TO_LABEL = {
+    0: 7, 1: 8, 2: 11, 3: 12, 4: 13, 5: 17, 6: 19,
+    7: 20, 8: 21, 9: 22, 10: 23, 11: 24, 12: 25,
+    13: 26, 14: 27, 15: 28, 16: 31, 17: 32, 18: 33,
+    255: 255,
+}
+DEFAULT_COMMA_ROOT = f"{DATA_ROOT}/comma10k"
+DEFAULT_A2D2_ROOT = f"{DATA_ROOT}/audi-A2D2"
+DEFAULT_CITYSCAPES_ROOT = f"{DATA_ROOT}/TeslaPilot/cityscapes"
+DEFAULT_WAYMO_ROOT = f"{DATA_ROOT}/TeslaPilot/waymo"
+DEFAULT_KITTI360_ROOT = f"{DATA_ROOT}/KITTI-360"
+KITTI360_MAPPING_VERSION = f"kitti360-labelids-policy-v1"
 
 TARGET_IDS = frozenset(range(35)) | {255}
 COMMA_MAPPING = {
@@ -34,12 +50,6 @@ COMMA_FAMILIES = {
     "second": ("imgs2", "masks2"),
     "driver": ("imgsd", "masksd"),
 }
-DEFAULT_COMMA_ROOT = "/media/pavlos/HDD1/Datasets/comma10k"
-DEFAULT_A2D2_ROOT = "/media/pavlos/HDD1/Datasets/audi-A2D2"
-DEFAULT_CITYSCAPES_ROOT = "/media/pavlos/HDD1/Datasets/TeslaPilot/cityscapes"
-DEFAULT_WAYMO_ROOT = "/media/pavlos/HDD1/Datasets/TeslaPilot/waymo"
-DEFAULT_KITTI360_ROOT = "/home/pavlos/Dev/CILv3D/data/KITTI-360"
-KITTI360_MAPPING_VERSION = "kitti360-labelids-policy-v1"
 KITTI360_SOURCE_TO_TARGET = {
     **{source_id: source_id for source_id in range(34)},
     34: 11, 35: 13, 36: 16, 37: 17,
@@ -70,6 +80,10 @@ A2D2_MAPPING = {
 
 class ConverterError(RuntimeError):
     """Expected input, contract, or preflight failure."""
+
+
+class DimensionMismatchError(ConverterError):
+    """An RGB image and segmentation mask have different pixel dimensions."""
 
 
 @dataclass(frozen=True)
@@ -369,7 +383,7 @@ def check_image_dimensions(pair: Pair) -> tuple[int, int]:
     except OSError as exc:
         raise ConverterError(f"cannot read pair {pair.key}: {exc}") from exc
     if image_size != mask_size:
-        raise ConverterError(
+        raise DimensionMismatchError(
             f"dimension mismatch for {pair.key}: RGB {image_size}, mask {mask_size}"
         )
     return image_size
@@ -475,6 +489,7 @@ def convert_dataset(
     mapping_version: str,
     dry_run: bool,
     manifest: Path | None,
+    skip_dimension_mismatch: bool = False,
 ) -> None:
     """Preflight every source/destination before creating any output directory."""
     ensure_external(output_root, source_root, "output root")
@@ -482,8 +497,20 @@ def convert_dataset(
         ensure_external(manifest, source_root, "manifest")
     plans: list[Plan] = []
     destinations: set[Path] = set()
-    for pair in pairs:
-        image_size = check_image_dimensions(pair)
+    for pair in tqdm(pairs, desc=f"{dataset}: preflight", unit="mask"):
+        try:
+            image_size = check_image_dimensions(pair)
+        except DimensionMismatchError:
+            if not skip_dimension_mismatch:
+                raise
+            skipped.append({
+                "key": pair.key,
+                "status": "skipped",
+                "reason": "dimension-mismatch",
+                "image": str(pair.image),
+                "mask": str(pair.mask),
+            })
+            continue
         expected, diagnostics = converter(pair.mask)
         if expected.shape[::-1] != image_size:
             raise ConverterError(f"converted label dimension mismatch: {pair.mask}")
@@ -506,10 +533,10 @@ def convert_dataset(
 
     # All source conversion, dimensions, and existing output checks passed.
     if not dry_run:
-        for plan in plans:
-            if plan.status == "converted":
-                expected, _ = converter(plan.pair.mask)
-                atomic_write_png(plan.destination, expected)  # type: ignore[arg-type]
+        pending = [plan for plan in plans if plan.status == "converted"]
+        for plan in tqdm(pending, desc=f"{dataset}: writing", unit="mask"):
+            expected, _ = converter(plan.pair.mask)
+            atomic_write_png(plan.destination, expected)  # type: ignore[arg-type]
         if manifest is not None:
             records = [manifest_record(plan, dataset, source_root, scope) for plan in plans]
             records.extend(skipped_manifest_record(record, dataset, source_root, scope, mapping_version) for record in skipped)
@@ -708,3 +735,96 @@ def run_identity(
     except (ConverterError, OSError) as exc:
         print(f"error: {exc}")
         return 2
+
+
+def convert_bdd100k_label(path: Path) -> tuple[np.ndarray, dict]:
+    """Convert official BDD100K semantic train-ID masks to raw Cityscapes labelIds.
+
+    Source must be a single-channel integer PNG with values 0..18 or 255.
+    Palette ('P') PNGs are read as indices, never RGB colors.
+    """
+    try:
+        with Image.open(path) as image:
+            if image.mode not in {"L", "P", "I", "I;16", "I;16B", "I;16L"}:
+                raise ConverterError(f"BDD100K label must be single-channel integer PNG, got {image.mode}: {path}")
+            source = np.asarray(image)
+    except OSError as exc:
+        raise ConverterError(f"cannot read BDD100K mask: {path}: {exc}") from exc
+
+    if source.ndim != 2 or source.dtype.kind not in "ui":
+        raise ConverterError(f"BDD100K mask must be a single-channel integer array: {path}")
+    invalid = sorted({int(x) for x in np.unique(source)} - set(BDD100K_TRAIN_TO_LABEL))
+    if invalid:
+        raise ConverterError(f"unknown BDD100K train IDs in {path}: {invalid[:12]}")
+
+    # Only use a lookup table after validating source IDs to avoid silent ID truncation.
+    lut = np.full(256, 255, dtype=np.uint8)
+    for train_id, label_id in BDD100K_TRAIN_TO_LABEL.items():
+        lut[train_id] = label_id
+    output = lut[source.astype(np.uint8)]
+    return output, {
+        "mapping_version": BDD100K_MAPPING_VERSION,
+        "ignored_pixels": int(np.count_nonzero(output == 255)),
+        "transparent_pixels": 0,
+        "unknown_color_pixels": 0,
+        "unknown_colors": [],
+    }
+
+
+def parse_bdd100k(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Convert BDD100K semantic train IDs to raw Cityscapes labelIds.")
+    parser.add_argument("--source-root", default=DEFAULT_BDD100K_ROOT,
+                        help="BDD100K extracted root containing 10k/ and labels/")
+    parser.add_argument("--output-root", required=True, help="labels-only output root outside source root")
+    parser.add_argument("--splits", nargs="+", choices=("train", "val"), default=["train", "val"])
+    parser.add_argument("--skip-unpaired", action="store_true")
+    parser.add_argument("--skip-size-mismatch", action="store_true",
+                        help="skip RGB/mask pairs with differing dimensions and record them in the manifest")
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--manifest", help="JSONL provenance path; default OUTPUT_ROOT/manifest.jsonl")
+    return parser.parse_args(argv)
+
+
+def run_bdd100k(argv: list[str] | None = None) -> int:
+    try:
+        args = parse_bdd100k(argv)
+        root = require_existing_dir(args.source_root, "BDD100K extracted root")
+        images, masks = [], []
+        for split in dict.fromkeys(args.splits):
+            image_dir = require_existing_dir(root / "10k" / split, f"BDD100K RGB split {split}")
+            mask_dir = require_existing_dir(root / "labels" / split, f"BDD100K semantic split {split}")
+            # Original JPEGs match <stem>_train_id.png masks, not color_labels PNGs.
+            for path in sorted(image_dir.rglob("*")):
+                if path.is_file() and path.suffix.lower() in {".jpg", ".jpeg"}:
+                    images.append((f"bdd100k/{split}/{path.stem}", path))
+            for path in pngs(mask_dir):
+                # Other BDD100K tasks can share this directory. Only semantic
+                # train-ID masks can be mapped to raw Cityscapes labelIds.
+                if not path.stem.endswith("_train_id"):
+                    continue
+                stem = path.stem.removesuffix("_train_id")
+                masks.append((f"bdd100k/{split}/{stem}", path))
+
+        if not images:
+            raise ConverterError(f"no BDD100K JPEG images found under {root / '10k'}")
+        if not masks:
+            raise ConverterError(
+                "no BDD100K semantic *_train_id.png masks found under "
+                f"{root / 'labels'}; *_drivable_id.png files are drivable-area "
+                "annotations and cannot produce 19-class semantic labels. "
+                "Download/extract the BDD100K semantic segmentation masks."
+            )
+        pairs, skipped = discover_pairs(images, masks)
+        enforce_pairing(skipped, args.skip_unpaired)
+        if not pairs:
+            raise ConverterError("no matching BDD100K RGB/mask pairs found")
+        output_root = resolved(args.output_root)
+        manifest = resolved(args.manifest) if args.manifest else output_root / "manifest.jsonl"
+        convert_dataset(pairs, skipped, "bdd100k", root, {"splits": list(dict.fromkeys(args.splits))},
+                        output_root, convert_bdd100k_label, BDD100K_MAPPING_VERSION,
+                        args.dry_run, manifest, skip_dimension_mismatch=args.skip_size_mismatch)
+        return 0
+    except (ConverterError, OSError) as exc:
+        print(f"error: {exc}")
+        return 2
+
