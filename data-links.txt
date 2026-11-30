@@ -1,0 +1,6 @@
+https://github.com/commaai/comma10k                 - temporal
+https://waymo.com/intl/it/open/data/perception/     - non-temporal
+https://www.cityscapes-dataset.com/                 - non-temporal
+https://a2d2-dataset.github.io/                     - temporal(ish)
+https://www.cvlibs.net/datasets/kitti-360/index.php - temporal
+https://bair.berkeley.edu/blog/2018/05/30/bdd/      - non-temporal
