@@ -51,7 +51,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     source_group.add_argument(
         "--source-kind",
-        choices=("comma", "a2d2", "cityscapes", "waymo", "kitti360"),
+        choices=(
+            "comma",
+            "a2d2",
+            "bdd100k",
+            "cityscapes",
+            "waymo",
+            "kitti360",
+        ),
         help="Custom IntegratedSegmentationDataset source kind; requires --source-root.",
     )
     source_group.add_argument(
@@ -69,6 +76,16 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="SPLIT",
         nargs="+",
         help="Optional selected split(s), for example: --source-split train val.",
+    )
+    source_group.add_argument(
+        "--source-label-root",
+        type=Path,
+        help="Converted label directory for custom sources.",
+    )
+    source_group.add_argument(
+        "--source-manifest",
+        type=Path,
+        help="Optional converter JSONL manifest.",
     )
     parser.add_argument("--source-index", type=int, default=0, help="Integrated dataset sample index.")
     parser.add_argument(
@@ -94,15 +111,25 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--ddim-steps", type=int, default=20, help="DDIM schedule steps (default: 20).")
     parser.add_argument("--diffusion-step", type=int, default=799, help="DDPM q_sample step 0..999 (default: 799).")
     parser.add_argument("--seed", type=int, default=4, help="Random seed (default: 4).")
-    parser.add_argument("--guidance-scale", type=float, default=4.0, help="Classifier-free guidance scale (default: 4.0).")
+    parser.add_parser.add_argument(
+        "--skip-unpaired",
+        action="store_true",
+        help="Skip incomplete RGB/converted-mask pairs.",
+    )argument("--guidance-scale", type=float, default=4.0, help="Classifier-free guidance scale (default: 4.0).")
+
     return parser
 
 
 def select_source(args: argparse.Namespace, parser: argparse.ArgumentParser) -> SegmentationSource:
     """Create source configuration from explicit CLI values or project defaults."""
     if args.default_source is not None:
-        if args.source_kind is not None or args.source_root is not None:
-            parser.error("--default-source cannot be combined with --source-kind or --source-root")
+        if (
+            args.source_kind is not None
+            or args.source_root is not None
+            or args.source_label_root is not None
+            or args.source_manifest is not None
+        ):
+            parser.error("--default-source cannot be combined with custom source paths or manifests")
         source = next(source for source in default_sources() if source.source_name == args.default_source)
         return replace(
             source,
@@ -115,6 +142,8 @@ def select_source(args: argparse.Namespace, parser: argparse.ArgumentParser) -> 
         kind=args.source_kind,
         root=args.source_root,
         name=args.source_name,
+        label_root=args.source_label_root,
+        manifest=args.source_manifest,
         splits=tuple(args.source_splits) if args.source_splits is not None else None,
     )
 
@@ -188,11 +217,26 @@ def create_model_from_checkpoint(create_model: Callable[[str], Any]) -> Any:
         open_clip.create_model_and_transforms = original_factory
 
 
-def select_sample(source: SegmentationSource, index: int, resolution: tuple[int, int]) -> dict[str, Any]:
-    """Load one resized sample through IntegratedSegmentationDataset source configuration."""
-    dataset = IntegratedSegmentationDataset([source], image_size=resolution)
+def select_sample(
+    source: SegmentationSource,
+    index: int,
+    resolution: tuple[int, int],
+    skip_unpaired: bool = False,
+) -> dict[str, Any]:
+    """Load one sample through IntegratedSegmentationDataset."""
+
+    dataset = IntegratedSegmentationDataset(
+        [source],
+        image_size=resolution,
+        skip_unpaired=skip_unpaired,
+    )
+
     if index >= len(dataset):
-        raise IndexError(f"--source-index {index} is outside selected dataset length {len(dataset)}")
+        raise IndexError(
+            f"--source-index {index} is outside "
+            f"selected dataset length {len(dataset)}"
+        )
+
     return dataset[index]
 
 
@@ -315,7 +359,12 @@ def main() -> int:
         parser.error("CUDA is required for this SCP-Diff smoke test; no CUDA device is available")
     source = select_source(args, parser)
     validate_arguments(args, parser)
-    sample = select_sample(source, args.source_index, tuple(args.resolution))
+    sample = select_sample(
+        source,
+        args.source_index,
+        tuple(args.resolution),
+        args.skip_unpaired,
+    )
     labels, control_rgb, reference_rgb = prepare_control(sample, tuple(args.resolution))
     seed_everything(args.seed)
     create_model, load_state_dict, sampler_class, sample_spatial_class_prior = load_vendor_symbols(TOOLKIT_ROOT)

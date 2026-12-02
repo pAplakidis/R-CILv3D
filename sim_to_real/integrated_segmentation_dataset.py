@@ -78,7 +78,8 @@ class IntegratedSegmentationDataset(Dataset[dict[str, Any]]):
         self._skip_unpaired = skip_unpaired
         self._a2d2_mappings = {
             source.source_name: load_a2d2_mapping(Path(source.root).expanduser().resolve() / "class_list.json")
-            for source in self.sources if source.kind == "a2d2"
+            for source in self.sources
+            if source.kind == "a2d2" and source.label_root is None and source.manifest is None
         }
         config = {
             "sources": [source.config() for source in self.sources], "mode": mode,
@@ -186,6 +187,9 @@ class IntegratedSegmentationDataset(Dataset[dict[str, Any]]):
         return image_tensor, label_tensor
 
     # TODO: preprocess images (based on model)
+    def preprocess(self, image: np.ndarray):
+        pass
+
     def __getitem__(self, index: int) -> dict[str, Any]:
         item = self._items[index]
         records = item if isinstance(item, list) else [item]

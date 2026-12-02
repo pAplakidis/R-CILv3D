@@ -1,11 +1,32 @@
 """Mounted segmentation dataset locations."""
 
+import os
 from pathlib import Path
 
+DATA_ROOT = Path(os.environ.get(
+    "TESLAPILOT_DATA_ROOT",
+    "/media/koxlis/1df33668-18ec-4921-9ad7-15336ad99069/Datasets/TeslaPilot"
+)).expanduser()
 
-COMMA10K_PATH = Path("/media/pavlos/HDD1/Datasets/comma10k")
-AUDI_A2D2_PATH = Path("/media/pavlos/HDD1/Datasets/audi-A2D2")
-CITYSCAPES_PATH = Path("/media/pavlos/HDD1/Datasets/TeslaPilot/cityscapes")
-WAYMO_PATH = Path("/media/pavlos/HDD1/Datasets/TeslaPilot/waymo")
-KITTI360_PATH = Path("/home/pavlos/Dev/CILv3D/data/KITTI-360")
-KITTI360_CAMERAS = ("00",)  # Change to ("00", "01") after camera 01 annotations are extracted.
+# comma10k
+COMMA10K_PATH = DATA_ROOT / "comma10k"
+COMMA10K_CONVERTED_PATH = DATA_ROOT / "comma10k-converted"
+
+# Audi A2D2
+AUDI_A2D2_PATH = DATA_ROOT / "audi-A2D2"
+AUDI_A2D2_CONVERTED_PATH = DATA_ROOT / "audi-A2D2-converted"
+
+# BDD100K
+BDD100K_PATH = DATA_ROOT / "BDD100K" / "extracted"
+BDD100K_CONVERTED_PATH = DATA_ROOT / "BDD100K-converted"
+
+# Cityscapes
+CITYSCAPES_PATH = DATA_ROOT / "cityscapes"
+
+# Waymo
+WAYMO_PATH = DATA_ROOT / "waymo"
+
+# KITTI-360
+KITTI360_PATH = DATA_ROOT / "KITTI-360"
+KITTI360_CONVERTED_PATH = DATA_ROOT / "KITTI-360-converted"
+KITTI360_CAMERAS = ("00",)
