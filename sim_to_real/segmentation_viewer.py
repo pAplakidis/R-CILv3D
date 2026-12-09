@@ -8,6 +8,9 @@ in IntegratedSegmentationDataset. Global indexing is cheap; *pixel statistics*
 are opt-in, computed at native mask resolution, and cached to disk.
 """
 
+# EXAMPLE USAGE:
+# python -m streamlit run sim_to_real/segmentation_viewer.py   --server.address 127.0.0.1   --server.port 8501   --server.headless true
+
 from __future__ import annotations
 
 from collections import Counter
@@ -23,6 +26,7 @@ from sim_to_real.integrated_segmentation_dataset import DatasetError
 from sim_to_real.segmentation_data_viewer_utils import (
     RAW_ID_LABELS,
     RAW_ID_NAMES,
+    RAW_ID_COLORS,
     analyze_dataset,
     cooccurrence_summary,
     colorize_raw_ids,

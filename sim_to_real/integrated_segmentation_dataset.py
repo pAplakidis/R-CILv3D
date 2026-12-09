@@ -60,8 +60,11 @@ class IntegratedSegmentationDataset(Dataset[dict[str, Any]]):
         horizontal_flip: bool = False,
         normalization: str = "minus_one_to_one",
         max_timestamp_gap_us: int = 100_000,
+        output_format: str = "native",
     ) -> None:
         if not sources: raise ValueError("sources must explicitly select at least one source")
+        if output_format not in {"native", "scp_diff"}:
+            raise ValueError("output_format must be native or scp_diff")
         if mode not in {"single", "temporal"}: raise ValueError("mode must be 'single' or 'temporal'")
         if cache_mode not in {"auto", "refresh", "trust"}: raise ValueError("cache_mode must be auto, refresh, or trust")
         if normalization != "minus_one_to_one": raise ValueError("only normalization='minus_one_to_one' is supported")
@@ -72,6 +75,9 @@ class IntegratedSegmentationDataset(Dataset[dict[str, Any]]):
         names = [source.source_name for source in self.sources]
         if len(names) != len(set(names)): raise ValueError("source names must be unique")
         self.mode, self.clip_length = mode, clip_length
+        if output_format == "scp_diff" and mode != "single":
+            raise ValueError("SCP-Diff supports single-frame mode only")
+        self.output_format = output_format
         self.frame_stride, self.clip_stride = frame_stride, clip_stride
         self.image_size, self.horizontal_flip = tuple(image_size), horizontal_flip
         self.max_timestamp_gap_us = max_timestamp_gap_us
@@ -161,7 +167,7 @@ class IntegratedSegmentationDataset(Dataset[dict[str, Any]]):
     def __len__(self) -> int:
         return len(self._items)
 
-    def _load_record(self, record: dict[str, Any]) -> tuple[torch.Tensor, torch.Tensor]:
+    def _load_record(self, record: dict[str, Any]) -> tuple[torch.Tensor, ...]:
         context = f"source={record['dataset']} key={record['key']}"
         image_path, mask_path = Path(record["image"]), Path(record["mask"])
         try:
@@ -181,20 +187,45 @@ class IntegratedSegmentationDataset(Dataset[dict[str, Any]]):
                     label_values = convert_palette(mask_file, mapping, f"{context} path={mask_path}")
         except (OSError, LabelError) as exc:
             raise DatasetError(f"cannot load {context}: image={image_path} mask={mask_path}: {exc}") from exc
-        image_tensor = torch.from_numpy(image_values).permute(2, 0, 1).float().div_(127.5).sub_(1.0)
         label_tensor = torch.from_numpy(label_values.copy()).unsqueeze(0).to(torch.int64)
+        if self.output_format == "scp_diff":
+            # Upstream CityscapesDataset uses bilinear RGB and color-coded
+            # hint resizes. Compute hint BEFORE resizing numeric labels;
+            # labels themselves must use nearest interpolation.
+            from torchvision.transforms import InterpolationMode
+            from torchvision.transforms import functional as TF
+            from .scp_diff_data import CONTROL_LUT
+            image_tensor = torch.from_numpy(image_values).permute(2, 0, 1)
+            image_tensor = TF.resize(image_tensor, list(self.image_size),
+                                     InterpolationMode.BILINEAR, antialias=True)
+            image_tensor = image_tensor.float().div_(127.5).sub_(1.0)
+            hint_tensor = torch.from_numpy(CONTROL_LUT[label_values].copy()).permute(2, 0, 1)
+            hint_tensor = TF.resize(hint_tensor, list(self.image_size),
+                                    InterpolationMode.BILINEAR, antialias=True)
+            hint_tensor = hint_tensor.permute(1, 2, 0).float().div_(255.0)
+            label_tensor = TF.resize(label_tensor, list(self.image_size), InterpolationMode.NEAREST)
+            if self.horizontal_flip:
+                image_tensor = image_tensor.flip(-1)
+                label_tensor = label_tensor.flip(-1)
+                hint_tensor = hint_tensor.flip(1)
+            return image_tensor, label_tensor, hint_tensor
+        image_tensor = torch.from_numpy(image_values).permute(2, 0, 1).float().div_(127.5).sub_(1.0)
         image_tensor, label_tensor = transform_pair(image_tensor, label_tensor, self.image_size, self.horizontal_flip)
         return image_tensor, label_tensor
 
-    # TODO: preprocess images (based on model)
-    def preprocess(self, image: np.ndarray):
-        pass
+    def preprocess(self, sample: dict[str, Any], hint: torch.Tensor) -> dict[str, Any]:
+        """Add SCP-Diff tensors; the existing viewer format is unchanged."""
+        from .scp_diff_data import as_scp_diff_sample
+        return as_scp_diff_sample(sample, hint=hint)
 
     def __getitem__(self, index: int) -> dict[str, Any]:
         item = self._items[index]
         records = item if isinstance(item, list) else [item]
         loaded = [self._load_record(record) for record in records]
-        images, labels = zip(*loaded)
+        if self.output_format == "scp_diff":
+            images, labels, hints = zip(*loaded)
+        else:
+            images, labels = zip(*loaded)
         if self.mode == "single":
             image, label = images[0], labels[0]
             name: str | list[str] = records[0]["key"]
@@ -206,4 +237,8 @@ class IntegratedSegmentationDataset(Dataset[dict[str, Any]]):
             metadata = {"dataset": [record["dataset"] for record in records],
                         "key": [record["key"] for record in records],
                         "path": [record["image"] for record in records]}
-        return {"image": image, "label": label, "valid_mask": label != 255, "name": name, "metadata": metadata}
+        sample = {"image": image, "label": label, "valid_mask": label != 255,
+                  "name": name, "metadata": metadata}
+        if self.output_format == "scp_diff":
+            return self.preprocess(sample, hints[0])
+        return sample

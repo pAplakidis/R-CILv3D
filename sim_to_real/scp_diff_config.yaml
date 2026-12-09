@@ -1,0 +1,60 @@
+# SCP-Diff fine-tuning, single RGB frames, EMPTY text conditioning.
+# Intentionally conservative on a single 16 GB RTX 4060 Ti.
+# 256x512 PRIOR RESIZING is experimental, not the paper's 512x1024 protocol.
+run_name: scpdiff_cityscapes_promptless
+seed: 1337
+
+data:
+  sources: [cityscapes] # names defined in sim_to_real/config.py via default_sources()
+  height: 256
+  width: 512
+  split_seed: 1337
+  heldout_fraction: 0.1 # only for sources without official train/val
+  skip_unpaired: false
+  cache_mode: auto
+  num_workers: 2
+  pin_memory: true
+  max_train_samples: 0 # 0 = full split
+  max_val_samples: 0
+
+model:
+  config: sim_to_real/models/SCP-Diff-Toolkit/models/cldm_v21.yaml
+  pretrained: sim_to_real/checkpoints/SCP-Diff/cityscapes/cityscapes.ckpt
+  stats_dir: sim_to_real/checkpoints/SCP-Diff/cityscapes
+  stats_prefix: cityscapes_hr
+  sd_locked: true # only ControlNet trainable (official trainer's --sd_locked)
+
+training:
+  epochs: 30
+  batch_size: 1
+  gradient_accumulation: 4
+  learning_rate: 0.00001 # official toolkit training value
+  weight_decay: 0.01
+  precision: fp16 # options fp16, bf16, fp32
+  clip_grad_norm: 1.0
+  patience: 10
+  lr_factor: 0.5
+  max_batches_per_epoch: 0 # 0 = full epoch; >0 for smoke test
+  log_every_steps: 20
+  save_every_epochs: 5
+  image_grid_every_epochs: 5
+  image_grid_samples: 3
+
+inference:
+  ddim_steps: 20
+  diffusion_t: 799
+  prior: joint
+  control_strength: 1.0
+  allow_prior_resize: true # required for the 256x512 example
+
+metrics:
+  every_epochs: 5
+  max_images: 32 # FID on small samples is noisy; use >=500 for paper results
+  fid: false # needs torchmetrics[image] + torch-fidelity, may download Inception
+  semantic: false # needs transformers SegFormer model, downloads weights
+  segmenter: nvidia/segformer-b5-finetuned-cityscapes-1024-1024
+  segmenter_device: cpu # don't compete with diffusion on a 16GB GPU
+
+output:
+  checkpoints: sim_to_real/checkpoints
+  tensorboard: sim_to_real/runs

@@ -1,0 +1,17 @@
+# Add to an existing, compatible CUDA PyTorch + torchvision environment.
+streamlit
+PyYAML
+Pillow
+numpy
+tensorboard
+tqdm
+omegaconf
+einops
+open-clip-torch
+opencv-python
+timm
+safetensors
+torchmetrics
+pytorch-lightning
+transformers
+# Optional for FID: pip install 'torchmetrics[image]' torch-fidelity
